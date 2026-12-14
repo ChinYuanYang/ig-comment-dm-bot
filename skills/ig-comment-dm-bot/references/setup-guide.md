@@ -72,7 +72,7 @@
 
 1. **AI**：「API setup with Unified login」第 3 步「Configure webhooks」：回呼網址 `https://<worker>.<子網域>.workers.dev/webhook`、驗證權杖填 `HUB_VERIFY` 的值 →「驗證並儲存」。⚠️ 欄位常被 Chrome 自動填進 Email，先全選刪掉再打。
    - ⚠️ **一定要在這個後台頁面設**。用 API 對 Meta App 編號設 `/subscriptions`，回傳 success 但通知不會來。
-2. 確認欄位清單裡 **comments、messages、messaging_postbacks** 都是「已訂閱」。（官方文件寫 comments 要 Advanced Access；舊 App 實測發佈後 Standard Access 就收得到，幾秒內送達，新 App 待實測。收不到時程式每分鐘補掃，讀者最慢約 2 分鐘收到。）
+2. 確認欄位清單裡 **comments、messages、messaging_postbacks** 都是「已訂閱」。（官方文件寫 comments 要 Advanced Access；舊 App 實測發佈後 Standard Access 就收得到，幾秒內送達，新 App 待實測。收不到時程式每分鐘補掃，最新 3 篇最慢約 2 分鐘收到，第 4～20 篇最慢約 8 分鐘。）
 3. **AI**：替帳號訂閱：打開 `/setup?key=<RUN_KEY>` 看到「訂閱私訊通知：成功」，或 `POST https://graph.facebook.com/v26.0/<IG_USER_ID>/subscribed_apps?subscribed_fields=messages,messaging_postbacks,comments&access_token=$T`。
    - ⚠️ 讀者的回覆要發生在**這一步之後**才算數。之前回的會被當成超過 24 小時，傳訊息報錯 code 10、subcode 2534022「這則訊息並未在允許的期間內傳送」→ 請讀者再回一次即可。
 
@@ -94,7 +94,7 @@
 1. **使用者**：用想收信的 Google 帳號打開 https://script.new ，**AI** 告訴他貼上 `references/alert-mailer.gs`、把 `TO` 換成他的信箱。
 2. **使用者**：部署 → 新增部署作業 → 網頁應用程式（執行身分「我」、存取「所有人」）→ 授權（「未驗證的應用程式」按進階 → 前往）。
 3. **AI**：拿到網址後 `printf '%s' '<網址>' | npx -y wrangler@4 secret put ALERT_URL`，再打開 `/alert-test?key=<RUN_KEY>` 確認收得到信。
-4. 之後遇到 IG 錯誤 190／200／368／限流，或資料庫（KV／D1）額度用完、程式出錯，會寄信，同類 1 小時一封。
+4. 之後遇到 IG 錯誤 190／200／368／限流，或資料庫（KV／D1）額度用完、臨時出錯（重試一次還是失敗才寄）、程式出錯，會寄信，同類 1 小時一封。
 
 補發停擺期間漏掉的人：`/run?key=<RUN_KEY>&minutes=<分鐘>&delay=6000&limit=8`，多跑幾次直到回 `no new comments`。慢慢補，避免又被當成異常活動。
 

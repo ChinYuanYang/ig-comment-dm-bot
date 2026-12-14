@@ -22,13 +22,31 @@ function useMode(env) {
 // 有綁 D1（env.DB）就寫 D1：免費方案每天 10 萬列，KV 只有 1,000 次。沒綁就照舊用 KV。
 // 換到 D1 之前寫在 KV 的紀錄照樣讀得到（D1 查不到就回頭看 KV），所以不用搬資料。
 let tableReady = false;
+
+// 額度用完的錯誤（D1：free tier；KV：limit exceeded 或 429），重試也沒用
+function isQuota(msg) {
+  return /free tier|limit exceeded|\b429\b/i.test(String(msg));
+}
+
+// D1 偶爾會臨時重啟，官方的處理方式是重試。記事本只有「查一筆」和「覆寫同一筆」，重試不會多寫出東西
+async function retryOnce(fn) {
+  try {
+    return await fn();
+  } catch (e) {
+    if (isQuota(e.message)) throw e;
+    console.log("D1 error, retrying", e.message);
+    await new Promise((r) => setTimeout(r, 300));
+    return fn();
+  }
+}
+
 async function memGet(env, k) {
   if (env.DB) {
     if (!tableReady) {
-      await env.DB.prepare("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER NOT NULL)").run();
+      await retryOnce(() => env.DB.prepare("CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL, exp INTEGER NOT NULL)").run());
       tableReady = true;
     }
-    const row = await env.DB.prepare("SELECT v FROM kv WHERE k = ? AND exp > ?").bind(k, Date.now()).first();
+    const row = await retryOnce(() => env.DB.prepare("SELECT v FROM kv WHERE k = ? AND exp > ?").bind(k, Date.now()).first());
     if (row) return row.v;
   }
   return env.KV.get(k);
@@ -36,7 +54,8 @@ async function memGet(env, k) {
 
 async function memPut(env, k, v, ttl) {
   if (!env.DB) return env.KV.put(k, v, { expirationTtl: ttl });
-  await env.DB.prepare("INSERT OR REPLACE INTO kv (k, v, exp) VALUES (?, ?, ?)").bind(k, v, Date.now() + ttl * 1000).run();
+  const exp = Date.now() + ttl * 1000;
+  await retryOnce(() => env.DB.prepare("INSERT OR REPLACE INTO kv (k, v, exp) VALUES (?, ?, ?)").bind(k, v, exp).run());
 }
 
 // 每月換權杖時順便清掉過期的紀錄
@@ -107,9 +126,18 @@ export default {
   async scheduled(event, env, ctx) {
     useMode(env);
     if (event.cron === env.REFRESH_CRON) ctx.waitUntil(refreshToken(env).then(() => memCleanup(env)));
-    else ctx.waitUntil(guard(env, "poll", () => pollComments(env)));
+    else ctx.waitUntil(guard(env, "poll", () => pollComments(env, [], { minute: Math.floor(event.scheduledTime / 60000) })));
   },
 };
+
+// 每分鐘的補掃分批看：最新 3 篇每次都看，其餘每次輪 3 篇（20 篇約 6 分鐘輪一圈，遠小於回頭看的 30 分鐘）。
+// 一次看完 20 篇，實測要 10～20 毫秒運算時間，超過 Cloudflare 免費方案每次 10 毫秒的上限。手動 /run 沒帶 minute，照樣全部看。
+function pickPosts(list, minute) {
+  if (minute === undefined || list.length <= 6) return list;
+  const rest = list.slice(3);
+  const start = (minute % Math.ceil(rest.length / 3)) * 3;
+  return [...list.slice(0, 3), ...rest.slice(start, start + 3)];
+}
 
 // ── 備援：定時掃最近幾篇貼文的留言 ─────────────────────────
 // 主力是留言通知（webhook），幾秒內就處理；這裡只補 90 秒前、通知可能漏掉的留言，避免兩邊同時回。
@@ -121,7 +149,7 @@ async function pollComments(env, log = [], opts = {}) {
   const since = Date.now() - (opts.minutes || 30) * 60 * 1000;
   let sent = 0;
 
-  for (const m of media.data || []) {
+  for (const m of pickPosts(media.data || [], opts.minute)) {
     let next = `/${m.id}/comments?fields=id,text,timestamp,from{id,username}&limit=50`;
     for (let page = 0; next && page < 4; page++) {
       const res = await ig(next, token);
@@ -319,10 +347,10 @@ async function guard(env, where, fn) {
     await fn();
   } catch (e) {
     console.log(where, "error", e.stack);
-    const kv = /KV|D1|429|limit/i.test(String(e.message));
+    const kind = isQuota(e.message) ? "kv" : /\bD1|\bKV|Network connection lost/.test(String(e.message)) ? "db" : "crash";
     ALERTS.push({
-      kind: kv ? "kv" : "crash",
-      subject: kv ? "Cloudflare 資料庫（KV／D1）今天的免費額度用完了" : "小幫手程式出錯",
+      kind,
+      subject: { kv: "Cloudflare 資料庫（KV／D1）今天的免費額度用完了", db: "Cloudflare 資料庫臨時出錯，重試也沒成功（不是額度用完）", crash: "小幫手程式出錯" }[kind],
       detail: `${where}：${e.message}`,
     });
   } finally {
@@ -349,9 +377,10 @@ async function flushAlerts(env, force = false) {
       "這段時間留言或回私訊的人，可能沒收到檔案。",
       "",
       "你可以：",
-      "1. 把這封信貼給你的 AI，請它查原因、補發漏掉的人（留言後 7 天內都補得到；慢慢補：/run?key=…&minutes=分鐘數&delay=6000&limit=8）。",
+      `1. 把這封信貼給你的 AI，請它查原因、補發漏掉的人（最新 ${env.WATCH_POSTS} 篇貼文、留言後 7 天內都補得到；慢慢補：/run?key=…&minutes=分鐘數&delay=6000&limit=8）。`,
       "2. 如果是 Meta 擋住：用個人 FB 身分（不是粉專身分）打開 https://developers.facebook.com/apps/ ，看要不要確認帳號。",
       "3. 如果是 Cloudflare 額度用完：每天 UTC 00:00（台灣早上 8 點）自動恢復；還沒綁 D1 的話先綁（指南第 6 步），一天可以寫 10 萬筆；綁了還是常發生，再考慮升級 Cloudflare 付費方案。",
+      "4. 如果是資料庫臨時出錯：通常幾分鐘內就自己恢復，不用升級方案；漏掉的人照第 1 點補發。",
       "",
       "（同一種問題 1 小時內只寄一次）",
     ].join("\n");

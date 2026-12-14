@@ -49,7 +49,14 @@ const KV = {
 // 假的 D1：只認得程式用到的四種 SQL
 const d1 = new Map();
 let d1Reads = 0;
+let dbFail = null; // { match: "INSERT", left: 1, msg: "…", tries: 0 }：前 left 次讓這種 SQL 失敗
+function maybeFail(sql) {
+  if (!dbFail || !sql.startsWith(dbFail.match)) return;
+  dbFail.tries++;
+  if (dbFail.left-- > 0) throw new Error(dbFail.msg);
+}
 function dbRun(sql, a) {
+  maybeFail(sql);
   if (sql.startsWith("CREATE")) return {};
   if (sql.startsWith("INSERT")) { d1.set(a[0], { v: a[1], exp: a[2] }); return {}; }
   if (sql.startsWith("DELETE")) { for (const [k, r] of d1) if (r.exp < a[0]) d1.delete(k); return {}; }
@@ -60,7 +67,7 @@ const DB = {
     run: async () => dbRun(sql, []),
     bind: (...a) => ({
       run: async () => dbRun(sql, a),
-      first: async () => { d1Reads++; const r = d1.get(a[0]); return r && r.exp > a[1] ? { v: r.v } : null; },
+      first: async () => { maybeFail(sql); d1Reads++; const r = d1.get(a[0]); return r && r.exp > a[1] ? { v: r.v } : null; },
     }),
   }),
 };
@@ -189,6 +196,33 @@ const polled = sent().map((m) => m.recipient.comment_id);
 check("補掃：10 分鐘前漏掉的留言會補回", polled.includes("P2") && runLog.includes("private reply"));
 check("補掃：90 秒內的留給通知、45 分鐘前的不再查", !polled.includes("P1") && !polled.includes("P3") && reads <= 3);
 
+// 14b. 補掃 20 篇：每次最多看 6 篇、6 分鐘輪完一圈，舊貼文漏掉的留言補得到、不重複發
+{
+  const realFetch = globalThis.fetch, seen = [], all = new Set();
+  let most = 0, newest = true;
+  globalThis.fetch = async (input, init) => {
+    const u = String(input), hit = u.match(/\/(PO\d+)\/comments/);
+    if (u.includes("/media?")) return { json: async () => ({ data: Array.from({ length: 20 }, (_, i) => ({ id: `PO${i + 1}` })) }) };
+    if (!hit) return realFetch(input, init);
+    seen.push(hit[1]);
+    return { json: async () => ({ data: hit[1] === "PO18" ? [{ id: "OLDPOST", text: "懶人包", timestamp: ago(10), from: { id: "U60", username: "z" } }] : [] }) };
+  };
+  env.WATCH_POSTS = "20"; calls.length = 0;
+  for (let i = 0; i < 12; i++) {
+    const waits = []; seen.length = 0;
+    await worker.scheduled({ cron: "* * * * *", scheduledTime: (29000000 + i) * 60000 }, env, { waitUntil: (p) => waits.push(p) });
+    await Promise.all(waits);
+    most = Math.max(most, seen.length); if (i < 6) seen.forEach((x) => all.add(x));
+    newest &&= ["PO1", "PO2", "PO3"].every((x) => seen.includes(x));
+  }
+  check("補掃 20 篇：每次最多 6 篇、最新 3 篇每次都看、6 分鐘看完一圈", most === 6 && newest && all.size === 20);
+  check("補掃：第 18 篇漏掉的留言補得到，而且只發一次", sent().filter((m) => m.recipient.comment_id === "OLDPOST").length === 1);
+  seen.length = 0;
+  await worker.fetch(new Request("https://x.dev/run?key=rk"), env, {});
+  check("/run 手動補跑：20 篇一次看完", seen.length === 20);
+  env.WATCH_POSTS = "3"; globalThis.fetch = realFetch;
+}
+
 // 14. /run 補發：public=0 不公開回覆、limit 限制數量
 {
   const many = { data: [1, 2, 3].map((n) => ({ id: `B${n}`, text: "懶人包", timestamp: new Date(Date.now() - 10 * 60 * 1000).toISOString(), from: { id: `R${n}`, username: `r${n}` } })) };
@@ -215,10 +249,12 @@ check("Meta 擋住 → 寄 1 封信、不重複寄", mails.length === 1 && mails
 {
   const realPut = KV.put, realPrepare = DB.prepare;
   KV.put = async () => { throw new Error("KV PUT failed: 429 Too Many Requests"); };
-  DB.prepare = (sql) => (sql.startsWith("INSERT") ? { bind: () => ({ run: async () => { throw new Error("D1_ERROR: Exceeded maximum DB rows written"); } }) } : realPrepare(sql));
+  let quotaTries = 0;
+  DB.prepare = (sql) => (sql.startsWith("INSERT") ? { bind: () => ({ run: async () => { quotaTries++; throw new Error("D1_ERROR: Your account has exceeded D1's free tier daily row write limit."); } }) } : realPrepare(sql));
   await hook(comment("C10", "懶人包", "U20"));
   KV.put = realPut; DB.prepare = realPrepare;
-  check("資料庫寫不進去 → 寄「額度用完」的信", mails.some((m) => m.subject.includes("額度用完")));
+  check("額度用完 → 寄「額度用完」的信", mails.some((m) => m.subject.includes("額度用完")));
+  if (USE_D1) check("額度用完 → 不白白重試", quotaTries === 1);
 }
 
 // 17. /alert-test 一定寄得出去
@@ -236,6 +272,40 @@ if (USE_D1) {
   await worker.scheduled({ cron: env.REFRESH_CRON }, env, { waitUntil: (p) => waits.push(p) });
   await Promise.all(waits);
   check("每月換權杖時清掉過期紀錄", !d1.has("x:old") && d1.has("s:U1:懶人包"));
+}
+
+// 18b.（D1 輪）D1 臨時重啟：重試一次救回來就不寄信；兩次都失敗才寄，而且不寫成額度用完
+if (USE_D1) {
+  const RESET = "D1_ERROR: Internal error in D1 DB storage caused object to be reset; reference = a429b";
+  const count = () => mails.length;
+  env.ALERT_URL = "https://mail.test/x";
+
+  let before = count(); calls.length = 0;
+  dbFail = { match: "INSERT", left: 1, msg: RESET, tries: 0 };
+  await hook(comment("R1", "懶人包", "U50"));
+  check("寫入臨時失敗 → 重試成功、讀者照常收到、不寄信", dbFail.tries >= 2 && sent()[0]?.recipient?.comment_id === "R1" && mem("c:R1") === "1" && count() === before);
+
+  before = count(); calls.length = 0;
+  dbFail = { match: "SELECT", left: 1, msg: RESET, tries: 0 };
+  await hook(dm("懶人包", "U50"));
+  check("讀取臨時失敗（讀者回私訊）→ 重試成功、不漏訊息、不寄信", sent().length === 1 && count() === before);
+
+  before = count(); calls.length = 0; cacheStore.clear();
+  dbFail = { match: "SELECT", left: 99, msg: RESET, tries: 0 };
+  await hook(comment("R2", "懶人包", "U51"));
+  const m = mails.slice(before);
+  check("重試也失敗 → 寄「臨時出錯」，標題不是額度用完（reference 含 429 也不誤判）", m.length === 1 && m[0].subject.includes("臨時出錯") && m[0].subject.includes("不是額度用完") && m[0].body.includes("reference"));
+  check("重試也失敗 → 只試 2 次、留言沒記成回過（補掃補得到）", dbFail.tries === 2 && mem("c:R2") === undefined && sent().length === 0);
+  dbFail = null;
+}
+
+// 18c. 不是資料庫的錯 → 照舊寫「程式出錯」
+{
+  const realGet = KV.get, before = mails.length; cacheStore.clear();
+  KV.get = async () => { throw new Error("boom"); };
+  await hook(comment("R3", "懶人包", "U52"));
+  KV.get = realGet;
+  check("其他錯誤 → 寄「程式出錯」", mails.slice(before).some((m) => m.subject.includes("程式出錯")));
 }
 
 // 19. 舊 App（沒填 API_MODE）：路一條都不變

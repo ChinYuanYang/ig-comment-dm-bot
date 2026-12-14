@@ -22,8 +22,8 @@
 > 已經架好的舊 App 不受影響，不用做任何事。
 
 > [!TIP]
-> **最近更新：v0.5.0｜2026-11-01**
-> 支援 Meta 新建的 App（Unified Login，未實測）；舊 App 不用改。
+> **最近更新：v0.5.2｜2026-12-14**
+> 修正舊貼文的留言漏掉通知時沒人補：自動補掃從最新 3 篇擴大到 20 篇。**已經架好的人建議更新**：換新程式，再把 `WATCH_POSTS` 從 `3` 改成 `20`。
 >
 > 已經架好的人怎麼更新、每一版改了什麼 👉 [CHANGELOG.md](./CHANGELOG.md)
 > 想在出新版時收到通知：
@@ -78,7 +78,7 @@
 | 換檔案連結 | 同上，改 `CAMPAIGNS` 裡的 `file_url` | 同上 |
 | 暫停小幫手 | `ENABLED` 改成 `false` → 存檔 | 不太需要 |
 | 收到「出問題」的通知信 | 把信貼給 AI | 判斷原因；要補發時給你一個網址，用瀏覽器打開就會慢慢補 |
-| 升級新版程式 | Worker →「Edit code」→ 整份貼上新程式 →「Deploy」 | 告訴你去哪裡複製（[`index.js`](./skills/ig-comment-dm-bot/scripts/worker/src/index.js)） |
+| 升級新版程式 | Worker →「Edit code」→ 整份貼上新程式 →「Deploy」；從 v0.5.1 以前升級的人，再把 `WATCH_POSTS` 從 `3` 改成 `20` | 告訴你去哪裡複製（[`index.js`](./skills/ig-comment-dm-bot/scripts/worker/src/index.js)） |
 
 用 Claude Code、Codex 的人不用貼說明，直接說「讀這個 repo 的 AGENTS.md，我已經架好了，想＿＿＿」就好。
 

@@ -108,7 +108,7 @@ https://transparency.meta.com/zh-tw/policies/community-standards/spam/
 | `ENABLED` | Text | `false`（測完才改 `true`） |
 | `TEST_USERS` | Text | 先空著，第 7 步會告訴你 |
 | `FOLLOW_GATE` | Text | `true`＝追蹤才給；`false`＝留言就給 |
-| `WATCH_POSTS` | Text | `3` |
+| `WATCH_POSTS` | Text | `20`＝通知漏掉時，自動補最新 20 篇貼文的留言 |
 | `REFRESH_CRON` | Text | `0 3 1 * *` |
 | `HUB_VERIFY` | Text | 自己取一個英文字，例如 `kitbot-hello` |
 | `CAMPAIGNS` | Text | 見下方 |
@@ -182,7 +182,7 @@ https://transparency.meta.com/zh-tw/policies/community-standards/spam/
 | 換檔案連結 | 同上，改 `CAMPAIGNS` 裡的 `file_url` | 同上 |
 | 暫停小幫手 | `ENABLED` 改成 `false` → 存檔 | 不太需要 |
 | 收到「出問題」的通知信 | 把信貼給 AI | 判斷原因；要補發時，給你一個網址，用瀏覽器打開就會慢慢補 |
-| 升級新版程式 | Worker →「Edit code」→ 整份貼上新程式 →「Deploy」 | 告訴你去哪裡複製新程式（GitHub 的 `skills/ig-comment-dm-bot/scripts/worker/src/index.js`） |
+| 升級新版程式 | Worker →「Edit code」→ 整份貼上新程式 →「Deploy」；從 v0.5.1 以前升級的人，再把 `WATCH_POSTS` 從 `3` 改成 `20` | 告訴你去哪裡複製新程式（GitHub 的 `skills/ig-comment-dm-bot/scripts/worker/src/index.js`） |
 
 改完新增或換檔案的活動，都用測試小號留言試一次。
 
@@ -197,7 +197,7 @@ https://transparency.meta.com/zh-tw/policies/community-standards/spam/
 - **權杖過期**：新 App 的權杖期限看第 3 步的設定，選永不過期就不用換。如果收到通知信說權杖失效，回第 3 步重新產生，再更新 `IG_TOKEN`。把 IG 帳號搬到別的商家資產管理組合，或把 App 從組合移除，權杖也會失效。
 - **設定頁顯示「權杖有問題」**：先確認 `API_MODE` 填的是 `unified`，再確認權杖是第 3 步複製的那把。
 - **出現「(#200) The account owner has disabled access to Instagram Direct Messaging」**：第 3 步第 9 點的「允許存取訊息」沒開。
-- **小幫手停了一段時間，想補回漏掉的人**：打開 `https://…workers.dev/run?key=<RUN_KEY>&minutes=<往回看幾分鐘>&delay=6000&limit=8`，每次慢慢補 8 個人，回傳「no new comments」就補完了。留言後 7 天內都補得到。
+- **小幫手停了一段時間，想補回漏掉的人**：打開 `https://…workers.dev/run?key=<RUN_KEY>&minutes=<往回看幾分鐘>&delay=6000&limit=8`，每次慢慢補 8 個人，回傳「no new comments」就補完了。最新 20 篇貼文（`WATCH_POSTS`）、留言後 7 天內都補得到；更舊的貼文不會查。
 - **為什麼要慢慢補**：一口氣發太多私訊和留言回覆，可能被 Meta 當成異常活動，鎖住開發者帳號（實際發生過）。
 - **一天最多服務幾位讀者**：有綁 D1 的話，一天大約 1.6 萬位（D1 每天 10 萬列，每位讀者約用 6 列）。只綁 KV 的話，大約 330 位（關掉追蹤門檻約 500 位），超過的讀者會默默收不到。
 - **我之前架好時只有 KV，想加 D1**：照第 6 步的第 2、3 點建 D1、綁成 `DB`，再把最新版程式整份貼回去部署。以前的紀錄不用搬，程式在 D1 找不到時會回頭看 KV。

@@ -1,6 +1,6 @@
 ---
 name: ig-comment-dm-bot
-version: 0.5.0
+version: 0.5.2
 description: >-
   IG 留言關鍵字自動私訊：讀者在貼文留言指定關鍵字（例如「懶人包」），自動私訊、在留言底下公開回覆，
   （可選）確認有追蹤後再傳檔案連結。自己架在 Meta App＋Cloudflare 免費方案，不用 ManyChat。
@@ -9,7 +9,7 @@ description: >-
   不適用：Facebook 粉專留言自動回覆、Threads、只要回覆一般問答的客服機器人、
   要服務「別人的」IG 帳號（那要 Meta 送審與商家驗證），以及寫 IG 貼文文案本身（用 ig-carousel-script）。
 user-invocable: true
-last-updated: 2026-11-01
+last-updated: 2026-12-14
 ---
 
 # IG 留言關鍵字自動私訊
@@ -82,11 +82,13 @@ Meta 新建的 App 不能再用 Instagram 登入，只能走 Unified Login。看
 依序檢查，找到就停：
 
 1. 留言是不是**回覆別人的留言**（第二層）？範本只抓貼文底下第一層。
-2. 通知剛好漏掉，而且已經超過 30 分鐘？補掃只回頭看 30 分鐘，`/run` 也補不到，請讀者再留一次。留言在**最新 3 篇以外**也不會被補掃（`WATCH_POSTS` 可調大）。
+2. 通知剛好漏掉？每分鐘的補掃只看**最新 20 篇**（`WATCH_POSTS`）、30 分鐘內的留言；超過 30 分鐘就用 `/run?key=…&minutes=分鐘數&delay=6000&limit=8` 補（留言後 7 天內）。`/run` 一樣只看這 20 篇，回 `no new comments` 不代表更舊的貼文沒人漏。v0.5.1 以前的預設是 3 篇，要換新程式**並**把 `WATCH_POSTS` 改成 20。
+   - 調大 `WATCH_POSTS` 後用 `npx -y wrangler@4 tail --format json` 看 `cpuTime`：免費方案每次上限 10 毫秒，持續超過會被中止。
 3. `npx -y wrangler@4 tail` 看有沒有 `private reply`；回傳 error code 10／subcode 2534022 → 讀者的回覆早於 `subscribed_apps` 訂閱，請他再回一次。
 4. 私訊可能在讀者的「訊息請求」資料夾。
 5. 剛改過 cron 頻率：Cloudflare 要幾分鐘才生效，期間用 `/run` 補跑。
 6. 當天留言很多、而且沒綁 D1：KV 每天 1,000 次寫入可能用完（台灣早上 8 點重置）。幫使用者建 D1、綁成 `DB`，再重新部署。
+7. 收到通知信：先看「細節」那行原文。`free tier`、`limit exceeded`、`429` 才是額度用完；標題寫「臨時出錯」是 D1 重啟，程式已經重試過一次，通常自己會恢復，不用升級方案。用量用 `npx -y wrangler@4 d1 info <資料庫名稱>` 查。
 
 ## 輸出格式
 
